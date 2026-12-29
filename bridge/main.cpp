@@ -3,9 +3,9 @@
 #include "workshop.h"
 
 
-#ifndef _WIN64
+#if defined(_MSC_VER) && !defined(_WIN64)
 	#pragma comment(lib, "steam_api.lib")
-#else
+#elif defined(_MSC_VER)
 	#pragma comment(lib, "steam_api64.lib")
 #endif
 

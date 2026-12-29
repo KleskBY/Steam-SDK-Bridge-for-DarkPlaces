@@ -13,6 +13,18 @@ switches below. Use those. They load the DLL through the engine's own
 `Sys_LoadDependency` with a `dllfunction_t` table, and they check
 `steam_appid.txt` before loading anything.
 
+On Linux the same code loads `steambridge64.so`. One start-up order needs care
+there: Steam starts the game with `+connect ADDRESS` when a player accepts an
+invite, and Zircon Beta of August 2026 runs `+connect` and `+map` before the
+window exists. With `scr_loadingscreen_background` on, the loading screen then
+calls OpenGL functions that are not loaded yet. Windows survives it, Linux
+crashes. The fix is a guard in `SCR_BeginLoadingPlaque_SetLoadingScreenTexture`
+(`cl_screen_utils.c.h`), right after `w` and `h` are set:
+
+```c
+if (w < 1 || h < 1) return;	// +map and +connect run before the window exists
+```
+
 `engine_source/kleskby/` in this repository is the original patch against Zircon
 Beta 20251028 (`LoadLibraryA` + `GetProcAddress`, one call per symbol). It is
 kept as a reference for porting the integration into an older or a different
@@ -56,7 +68,7 @@ come from the address the client dialled.
 | Cvar | Flags | Meaning |
 | --- | --- | --- |
 | `steam_steamid` | read-only | Your SteamID64. **Empty unless Steam started successfully**, which makes it the test for "is Steam up" in QuakeC and configs. |
-| `steam_fakeip` | read-only, server | This server's FakeIP `a.b.c.d:port` once the relay hands one out; empty when not hosting. |
+| `steam_fakeip` | read-only, server | This server's FakeIP `a.b.c.d:port` once the relay hands one out; empty when not hosting. Keep asking `SB_SteamNet_ServerGetFakeIP_String` from the frame function until it answers: reading it only when the server starts leaves this empty for a server that loaded its map first. |
 | `steam_networking` | | Default `1`. Registered for configs and menus; current Zircon does not read it. |
 | `developer_steam` | | `1` prints the networking library's messages (the `steam_echo` command). |
 
@@ -96,6 +108,13 @@ In server and client QC, `checkextension("KLESKBY_STEAM")` is true on any engine
 compiled with the builtins, **whether or not Steam started**. Combine it with
 the `steam_steamid` test; in menu QC, use the `steam_steamid` test alone. See
 [QC.md](QC.md) for usage and examples.
+
+### Optional: a console command for the lobby browser
+
+`SB_Command` is not resolved by current Zircon. An engine that wants a cleaner
+door than the `cmd:` prefix can look it up as an optional export and register
+one console command, `steam_lobby <args>`, that passes `lobby <args>` to it. The
+`cmd:` prefix keeps working next to it.
 
 ## Porting to another DarkPlaces tree
 

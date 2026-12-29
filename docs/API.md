@@ -1,13 +1,14 @@
 # Exported API
 
-Every function `steambridge64.dll` exports, from `bridge/exports.cpp`. All are
+Every function `steambridge64.dll` / `steambridge64.so` exports, from `bridge/exports.cpp`. All are
 `extern "C"`, `__cdecl` (the only convention on x64), and resolved by the engine
 by exact name, so **the names are a contract**: the misspelling `Achivement` is
 load-bearing. Renaming an export breaks every engine built against it, with no
 link error, only `missing function` at load time.
 
-The engine resolves 19 of the 20. `SB_OpenUrl` is optional; current Zircon opens
-URLs through its own `Sys_Open_URL` instead.
+The engine resolves 19 of the 21. `SB_OpenUrl` is optional (current Zircon opens
+URLs through its own `Sys_Open_URL`), and so is `SB_Command`, which game code
+reaches without engine support. See [Lobby browser](#lobby-browser).
 
 ## Call order
 
@@ -56,10 +57,10 @@ does not know the difference.
 
 | Export | Returns | Behaviour |
 | --- | --- | --- |
-| `int SB_SteamNet_Init(void)` | 1 ok, 0 fail | Calls `Steam_Init` if needed, gets `SteamNetworkingSockets()`, starts relay access (`InitRelayNetworkAccess`), asks Steam for one FakeIP port (`BeginAsyncRequestFakeIP(1)`). The FakeIP arrives asynchronously, a few frames later. |
-| `int SB_SteamNet_ServerStart(void)` | 1 listening, 0 fail | Creates the listen socket on FakeIP port index 0 (`CreateListenSocketP2PFakeIP`) and a poll group, then creates a public lobby (16 slots) whose `connect` data is the FakeIP. Incoming connections are accepted automatically; the bridge tracks up to 64 peers. Returns 1 without change if already listening. |
-| `const char *SB_SteamNet_ServerGetFakeIP_String(void)` | `"a.b.c.d:port"` or NULL | NULL until the FakeIP request completes. When it returns a string it also sets rich presence `connect` = `+connect a.b.c.d:port` and `status` = `On server`, which is what makes "Join game" work from the friends list. Static buffer. |
-| `void SB_SteamNet_ServerStop(void)` | | Clears rich presence, closes every server-side peer, destroys the poll group and listen socket. Keeps the Steam API and any client connection alive. |
+| `int SB_SteamNet_Init(void)` | 1 ok, 0 fail | Calls `Steam_Init` if needed, gets `SteamNetworkingSockets()`, starts relay access (`InitRelayNetworkAccess`), asks Steam for one FakeIP port (`BeginAsyncRequestFakeIP(1)`). The FakeIP arrives asynchronously, seconds later at best. |
+| `int SB_SteamNet_ServerStart(void)` | 1 listening, 0 fail | Creates the listen socket on FakeIP port index 0 (`CreateListenSocketP2PFakeIP`) and a poll group, then creates a Steam lobby whose `connect` data is the FakeIP, public with 16 slots unless [lobby commands](#lobby-browser) said otherwise. If the FakeIP is not ready yet, the address is published as soon as it is. Incoming connections are accepted automatically; the bridge tracks up to 64 peers. Returns 1 without change if already listening. |
+| `const char *SB_SteamNet_ServerGetFakeIP_String(void)` | `"a.b.c.d:port"` or NULL | NULL until the FakeIP request completes. That takes seconds, or minutes when Steam is busy, so call it about once a second until it answers. If Steam reports a failure it logs the result code and asks again, at most every 30 seconds. When it returns a string it also sets rich presence `connect` = `+connect a.b.c.d:port` and `status` = `On server`, which is what makes "Join game" work from the friends list. Static buffer. |
+| `void SB_SteamNet_ServerStop(void)` | | Clears rich presence, leaves the lobby, closes every server-side peer, destroys the poll group and listen socket. Keeps the Steam API and any client connection alive. |
 | `int SB_SteamNet_ClientConnectFakeIP(const lhnetaddress_t *addr)` | 1 connecting, 0 fail | Accepts an `INET4` or `STEAM_FAKEIP` address, closes any previous client connection, then `ConnectByIPAddress`. The connection completes in later frames. |
 | `void SB_SteamNet_ClientDisconnect(void)` | | Closes the client connection, if any. |
 | `int SB_SteamNet_Read(lhnetsocket_t *sock, void *data, int maxlen, lhnetaddress_t *peer)` | bytes read, 0 if none | Receives **one** message (from the client connection when connected as a client, else from the server poll group), truncating to `maxlen`. Fills `peer` with the sender's FakeIP and stashes the connection handle and SteamID64 in it for the reply. |
@@ -103,8 +104,48 @@ How a friend gets in, all handled inside the bridge:
   lobby's `connect` data and runs `connect <fakeip>`, or joins the lobby first
   if the data has not arrived.
 - **Lobby entered** (`LobbyEnter_t`) as a non-owner: runs `connect <fakeip>`.
+  The lobby is left again 20 seconds after that connection is gone.
 - Launching the game from an invite while it is closed passes
   `+connect a.b.c.d:port` on the command line, from the rich presence above.
+
+The `connect` data of a lobby and the connect string of an invite are written by
+other players. Only a plain `a.b.c.d:port` is ever passed to the console.
+
+## Lobby browser
+
+| Export | Returns | Behaviour |
+| --- | --- | --- |
+| `int SB_Command(const char *text)` | 0 on failure or an unknown command, else 1 (`version` returns the number) | Runs one of the commands below. |
+
+`SB_Achivement_Unlock` passes any name that starts with `cmd:` to the same code.
+That is how QuakeC reaches it on an engine that does not know `SB_Command`: a
+builtin with one free text argument already existed. Do not give an
+achievement an API name with that prefix.
+
+| Command | Does |
+| --- | --- |
+| `version` | Returns the command set's version, 2. Older bridges return 0. |
+| `persona` | Sets the cvar `steam_persona` to the player's Steam name. |
+| `lobby game <tag>` | Names the game. Listings are written with this tag and searches only find the same tag, which matters on the shared App ID 480. |
+| `lobby type public\|friends\|private` | Who can see the lobby. `public` is the default. |
+| `lobby max <n>` | Slots, 1 to 250. |
+| `lobby set <key> <value>` | Publishes one field. Keys are `a-z`, `0-9` and `_`; `connect` and `game` are reserved. Values set before the lobby exists are kept for it. |
+| `lobby list <key> ...` | Searches worldwide for public lobbies with a free slot and asks for these fields. Needs `lobby game` first. |
+| `lobby join <row>` | Joins a row of the last search, then connects to its server. |
+| `lobby leave` | Leaves a joined lobby. |
+| `lobby invite` | Opens the overlay's invite dialog. |
+
+Answers arrive later, as cvars:
+
+| Cvar | Value |
+| --- | --- |
+| `steam_lobby` | The lobby this player hosts or joined, empty without one. |
+| `steam_lobby_search` | `busy`, `done`, `failed`, or `joinfailed` when the last join was refused. |
+| `steam_lobby_count` | Rows found, 50 at most. |
+| `steam_lobby_<row>` | `members\|slots\|<first key>\|<second key>...`, in the order `lobby list` named them. |
+
+Text from other players has quotes, backslashes, `;`, `$` and control characters
+removed before it reaches the console, and `|` inside a value becomes `/`.
 
 ## Commands the bridge sends
 
@@ -113,7 +154,8 @@ run console commands. An engine integration must provide the last two.
 
 | Command | When |
 | --- | --- |
-| `echo <text>` | Every bridge log message. |
+| `echo "<text>"` | Every bridge log message. |
+| `set <cvar> "<value>"` | Lobby browser answers. |
 | `connect <a.b.c.d:port>` | A friend's invite or lobby was accepted. |
 | `steam_drop <hConn> "<reason>"` | A server-side peer closed or timed out. The engine drops the client bound to that connection. |
 | `steam_echo <text>` | Warnings (and, in Debug builds, messages) from the Steam networking library. Engines print these only when `developer_steam` is on. |

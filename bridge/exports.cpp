@@ -42,6 +42,9 @@ extern "C"
     SB_API int SB_Achivement_Unlock(const char* line)
     {
         if (!line || !line[0]) return 0;
+        // The one export that carries free text out of QuakeC in every shipped engine, so
+        // it doubles as the way in for SB_Command there. No achievement has a ':' in its name.
+        if (!strncmp(line, "cmd:", 4)) return Steam_Command(line + 4);
         return achievement::Unlock(line) ? 1 : 0;
     }
 
@@ -51,6 +54,13 @@ extern "C"
         return achievement::Lock(line) ? 1 : 0;
     }
 
+
+
+    // Optional: a version query or a lobby command, see docs/API.md
+    SB_API int SB_Command(const char* line)
+    {
+        return Steam_Command(line);
+    }
 
 
     //NETWORK

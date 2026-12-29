@@ -3,6 +3,7 @@
 #include "steam_lobby.h"
 #include "main.h"
 
+#include <chrono>
 #include <public/steam/steam_api.h>
 #include <public/steam/isteamnetworkingsockets.h>
 #include <public/steam/isteamnetworkingutils.h>
@@ -67,7 +68,7 @@ void SteamNet_DropServerConnection(HSteamNetConnection hConn, const char* reason
 
     if (g_ExecFromEngine)
     {
-        std::string cmd = "steam_drop " + std::to_string(hConn) + " \"" + std::string(reason ? reason : "") + "\"";
+        std::string cmd = "steam_drop " + std::to_string(hConn) + " \"" + Steam_CleanText(reason, 200) + "\"";
         g_ExecFromEngine(cmd.c_str());
     }
 
@@ -135,7 +136,7 @@ void SteamNetCallbacks::OnConnectionStatusChanged(SteamNetConnectionStatusChange
 
 void SteamNet_Debug(ESteamNetworkingSocketsDebugOutputType nType, const char* msg)
 {
-    if (g_ExecFromEngine) g_ExecFromEngine(("steam_echo " + std::string(msg) + "\n").c_str());
+    if (g_ExecFromEngine) g_ExecFromEngine(("steam_echo \"" + Steam_CleanText(msg, 512) + "\"\n").c_str());
     //log(msg);
 }
 
@@ -183,6 +184,7 @@ void SteamNet_ServerStop(void)
 {
     if (!g_sockets) return;
     if(SteamFriends()) SteamFriends()->ClearRichPresence();
+    SteamNet_DestroyLobby();
 
     // Close all server-side connections
     for (int i = 0; i < (int)(sizeof(g_serverPeers) / sizeof(g_serverPeers[0])); ++i)
@@ -291,8 +293,20 @@ const char* SteamNet_ServerGetFakeIP_String()
     SteamNetworkingFakeIPResult_t info{};
     g_sockets->GetFakeIP(0, &info);
 
+    if (info.m_eResult == k_EResultBusy)
+        return NULL;   // Steam retries by itself, for minutes if it has to
     if (info.m_eResult != k_EResultOK)
+    {
+        // Several launches in a row can use up what Steam grants, so ask rarely
+        static std::chrono::steady_clock::time_point next_request;
+        const auto now = std::chrono::steady_clock::now();
+        if (now < next_request)
+            return NULL;
+        next_request = now + std::chrono::seconds(30);
+        if (g_sockets->BeginAsyncRequestFakeIP(1))
+            log("SteamNet: no address from Steam (result " + std::to_string(info.m_eResult) + "), asking again");
         return NULL;
+    }
 
     uint32 ip = info.m_unIP;
     uint16 port = info.m_unPorts[0];
@@ -390,6 +404,7 @@ bool SteamNet_IsActive(void)
 
 int SteamNet_Read(lhnetsocket_t* mysocket, void* data, int maxlength, lhnetaddress_t* peeraddress)
 {
+    if (!g_sockets) return 0;
     ISteamNetworkingMessage* pMsg = nullptr;
     int num = -1;
     if (SteamNet_IsClient())
@@ -486,7 +501,7 @@ void SteamNet_Frame()
     SteamAPI_RunCallbacks();
 }
 
-bool SteamNet_IsFakeIP(unsigned __int32 ipHostOrder)
+bool SteamNet_IsFakeIP(uint32 ipHostOrder)
 {
     return SteamNetworkingUtils() && SteamNetworkingUtils()->IsFakeIPv4(ipHostOrder);
 }

@@ -1,7 +1,14 @@
 #pragma once
+#include <cstdint>
 #include <string>
+#ifdef _WIN32
 #include <winsock.h>
 #pragma comment(lib, "Ws2_32.lib")
+#else
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+#endif
 
 typedef enum lhnetaddresstype_e
 {
@@ -66,6 +73,6 @@ int SteamNet_ClientConnectFakeIP(const lhnetaddress_t* server_addr);
 void SteamNet_Shutdown(void);
 int SteamNet_Read(lhnetsocket_t* mysocket, void* data, int maxlength, lhnetaddress_t* peeraddress);
 int SteamNet_Write(lhnetsocket_t* mysocket, const void* content, int contentlength, const lhnetaddress_t* vaddress);
-bool SteamNet_IsFakeIP(unsigned __int32 ipHostOrder);
+bool SteamNet_IsFakeIP(uint32 ipHostOrder);
 bool SteamNet_IsFakeIPAddr(const lhnetaddress_t* a);
 void SteamNet_InviteFriendToCurrentServer(const char* str);

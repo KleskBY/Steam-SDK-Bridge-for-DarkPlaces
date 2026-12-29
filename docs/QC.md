@@ -164,6 +164,47 @@ if (strlen(cvar_string("steam_fakeip")) > 3 && clientcount() > 1)
 `steam_invite` with no argument opens the overlay's invite dialog;
 `steam_invite <steamid64>` invites one friend directly.
 
+### Lobby browser
+
+The commands of [Lobby browser](API.md#lobby-browser) go through
+`steam_achievement_unlock` with a `cmd:` prefix. Ask for the version first: an
+older bridge returns 0 and would log a failed achievement for every command.
+
+```c
+float Steam_HasLobbies()
+{
+	if (strlen(cvar_string("steam_steamid")) < 3) return FALSE;
+	return steam_achievement_unlock("cmd:version") >= 2;
+}
+```
+
+Host, before `map` opens the server:
+
+```c
+steam_achievement_unlock("cmd:lobby game mygame");
+steam_achievement_unlock("cmd:lobby type public");
+steam_achievement_unlock("cmd:lobby max 4");
+steam_achievement_unlock("cmd:lobby set map e1m1");	// again whenever it changes
+```
+
+Browse and join. Tokenize the row again after any other `tokenize` call:
+
+```c
+steam_achievement_unlock("cmd:lobby game mygame");
+steam_achievement_unlock("cmd:lobby list name map");
+
+for (float i = 0; i < cvar("steam_lobby_count"); i++)
+{
+	tokenizebyseparator(cvar_string(strcat("steam_lobby_", ftos(i))), "|");
+	// argv(0) members, argv(1) slots, argv(2) name, argv(3) map
+}
+
+steam_achievement_unlock("cmd:lobby join 0");
+```
+
+Register the `steam_lobby*` cvars in `m_init`, so reading them before the first
+search is not an error. Send commands on a change, not every frame.
+
 ### "Do I need to forward a port?"
 
 With Steam up, a hosted game is reachable through the relay at `steam_fakeip`.
